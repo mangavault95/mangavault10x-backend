@@ -307,7 +307,11 @@ const CAMPI_AGGIORNABILI = {
   // data — da quel giorno spariscono le sue uscite (vedi `valoreDi`).
   smessa: "SmessaIl",
   edizione: "Edizione",
-  operaId: "OperaId"
+  operaId: "OperaId",
+  // La scheda AnimeClick della serie (sql/006): la porta «Compila dal titolo»
+  // del sito, letta da Vercel (api/scheda-italiana.js nel frontend), e fa entrare
+  // la serie nel controllo dei volumi italiani e delle copertine, come fa il bot.
+  animeClickId: "AnimeClickID"
 };
 
 const MASSIMO_NUMERI = 500;
@@ -334,6 +338,16 @@ function valoreDi(chiave, valore) {
   // browser (services/editori.js): una variante diventerebbe una voce nuova
   // nel filtro e una serie senza logo. Vuoto o solo spazi → NULL.
   if (chiave === "editore") return { valore: editoreCanonico(valore) };
+
+  if (chiave === "animeClickId") {
+    if (valore === null || valore === "") return { valore: null };
+
+    const id = Number(valore);
+
+    if (!Number.isInteger(id) || id < 1 || id > 999_999_999) return { errore: "AnimeClickID non valido" };
+
+    return { valore: id };
+  }
 
   if (chiave !== "numeriposseduti") return { valore: valore === "" ? null : valore };
 
