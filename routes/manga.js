@@ -1361,7 +1361,8 @@ router.post("/:id/acquisto", richiediBiblioteca, async (req, res) => {
       mangaId: Number(req.params.id),
       volumi: Array.isArray(req.body?.volumi) ? req.body.volumi : null,
       prezzo: req.body?.prezzo ?? null,
-      data: req.body?.data ?? null
+      data: req.body?.data ?? null,
+      senzaDoppioni: req.body?.senzaDoppioni === true
     });
 
     return res.json(esito);
