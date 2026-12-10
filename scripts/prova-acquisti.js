@@ -220,6 +220,65 @@ const sqlDi = (nome) => fs.readFileSync(path.join(__dirname, "..", "sql", nome),
 
           prova("e scrive il giorno anche lì", oggi, arrivata?.data);
           prova("e l'editore è vuoto davvero (NULL), non una stringa vuota", null, arrivata?.editore ?? null);
+
+          console.log("\nI volumi entrati da ogni strada contano nel mese");
+
+          const idDi = async (titolo) => (await pool.query(`SELECT "ID" FROM "Manga" WHERE "Titolo" = $1`, [titolo])).rows[0]?.ID;
+          const acquistiDi = async (id) =>
+            (
+              await pool.query(
+                `SELECT volume_da AS da, volume_a AS a, prezzo::float AS p, data_acquisto::text AS d FROM acquisti WHERE manga_id = $1 ORDER BY volume_da`,
+                [id]
+              )
+            ).rows;
+
+          prova("una serie nuova senza volumi non scrive acquisti", [], await acquistiDi(await idDi("Serie dal sito")));
+
+          await chiama("/api/manga", { titolo: "Nuova con tre", volumiposseduti: 3, costo: 6.5 });
+          prova(
+            "una serie nuova con 3 volumi: un acquisto 1-3 di oggi, al suo prezzo",
+            [{ da: 1, a: 3, p: 19.5, d: oggi }],
+            await acquistiDi(await idDi("Nuova con tre"))
+          );
+
+          await chiama("/api/manga", { titolo: "Solo catalogata", volumiposseduti: 4, senzaAcquisto: true });
+          prova("con senzaAcquisto si cataloga e basta", [], await acquistiDi(await idDi("Solo catalogata")));
+
+          prova("dalla wishlist senza volumi presi: niente acquisti", [], await acquistiDi(await idDi("Dalla wishlist")));
+
+          await pool.query(`INSERT INTO wishlist_custom VALUES (2, 'Wishlist col prezzo', '', '', '', '', '2')`);
+          await pool.query(`INSERT INTO wishlist_custom VALUES (3, 'Wishlist senza prezzo', '', '', '', '', '3')`);
+          await chiama("/api/wishlist-actions/purchase/3", { volumiPosseduti: 3 });
+          prova(
+            "dalla wishlist con 3 volumi e senza prezzo: un acquisto 1-3 a 0 €",
+            [{ da: 1, a: 3, p: 0, d: oggi }],
+            await acquistiDi(await idDi("Wishlist senza prezzo"))
+          );
+
+          await chiama("/api/wishlist-actions/purchase/2", { volumiPosseduti: 2, prezzoVolume: 5.9 });
+          prova(
+            "dalla wishlist col prezzo di un volume: 2 × 5,90",
+            [{ da: 1, a: 2, p: 11.8, d: oggi }],
+            await acquistiDi(await idDi("Wishlist col prezzo"))
+          );
+
+          // Il contatore +/− della serie (AzioniSerie → PUT con il solo conteggio).
+          const metti = (id, corpo) =>
+            fetch(`${base}/api/manga/${id}`, { method: "PUT", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(corpo) });
+          const tre = await idDi("Nuova con tre");
+
+          await metti(tre, { volumiposseduti: 4 });
+          prova(
+            "il «+» del contatore registra il 4",
+            [{ da: 1, a: 3, p: 19.5, d: oggi }, { da: 4, a: 4, p: 6.5, d: oggi }],
+            await acquistiDi(tre)
+          );
+
+          await metti(tre, { volumiposseduti: 3 });
+          prova("il «−» lo stesso giorno lo toglie", [{ da: 1, a: 3, p: 19.5, d: oggi }], await acquistiDi(tre));
+
+          await metti(tre, { volumiposseduti: 3, titolo: "Nuova con tre" });
+          prova("salvare la scheda senza cambiare i volumi non scrive niente", 1, (await acquistiDi(tre)).length);
         } finally {
           server.close();
         }

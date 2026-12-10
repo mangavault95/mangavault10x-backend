@@ -8,6 +8,7 @@ const { limiteFontiEsterne } = require("../services/limite");
 const { prossimoIdManga } = require("../services/idManga");
 const { editoreCanonico } = require("../services/editori");
 const { eseguiRapportoVolumi } = require("../services/rapportoVolumi");
+const { scriviAcquisti } = require("../services/acquisti");
 
 // --------------------------------------------------
 // ENRICH — dati di una serie dalle fonti esterne
@@ -404,7 +405,10 @@ async function aggiornaManga(id, body) {
     return { errore: "Nessun campo da aggiornare" };
   }
 
-  const registra = nuoviNumeri !== null && body.senzaAcquisto !== true;
+  // Anche il solo conteggio («Posseduti» in Gestione): il trigger della 022
+  // ne ricava i numeri, e quelli nuovi sono volumi entrati in casa.
+  const registra =
+    (nuoviNumeri !== null || body.volumiposseduti !== undefined) && body.senzaAcquisto !== true;
 
   valori.push(id);
 
@@ -415,6 +419,7 @@ async function aggiornaManga(id, body) {
 
     let aggiunti = [];
     let unitario = 0;
+    let avevo = null;
 
     if (registra) {
       const { rows: prima } = await cliente.query(
@@ -427,9 +432,7 @@ async function aggiornaManga(id, body) {
         return { errore: "Record non trovato" };
       }
 
-      const avevo = new Set((prima[0].NumeriPosseduti || []).map(Number));
-
-      aggiunti = nuoviNumeri.filter((n) => !avevo.has(n));
+      avevo = new Set((prima[0].NumeriPosseduti || []).map(Number));
 
       // Il prezzo scritto nella stessa richiesta vale più di quello vecchio.
       unitario = Number(body.prezzoCopertina ?? prima[0].PrezzoCopertina) || Number(body.costo ?? prima[0].Costo) || 0;
@@ -445,16 +448,25 @@ async function aggiornaManga(id, body) {
       return { errore: "Record non trovato" };
     }
 
-    if (aggiunti.length > 0) {
-      const { blocchi, ripartisci } = require("../services/acquisti");
-      const { oggiInItalia } = require("../services/usciteManga");
-      const giorno = oggiInItalia();
+    if (avevo) {
+      // I numeri DOPO il trigger: con il solo conteggio li sceglie lui.
+      aggiunti = (rows[0].NumeriPosseduti || []).map(Number).filter((n) => !avevo.has(n));
 
-      for (const g of ripartisci(unitario * aggiunti.length, blocchi(aggiunti))) {
+      await scriviAcquisti(cliente, id, aggiunti, unitario);
+
+      // Un volume tolto lo stesso giorno in cui era entrato è un tocco
+      // sbagliato (il «+» del contatore premuto due volte): il suo acquisto
+      // si toglie, o il mese conterebbe un volume che in casa non c'è.
+      // Gli acquisti dei giorni prima restano: sono storia.
+      const dopo = new Set((rows[0].NumeriPosseduti || []).map(Number));
+      const tolti = [...avevo].filter((n) => !dopo.has(n));
+
+      if (tolti.length) {
         await cliente.query(
-          `INSERT INTO acquisti (manga_id, volume_da, volume_a, prezzo, data_acquisto, condizione)
-           VALUES ($1, $2, $3, $4, $5, 'nuovo')`,
-          [id, g.da, g.a, g.prezzo, giorno]
+          `DELETE FROM acquisti
+            WHERE manga_id = $1 AND data_acquisto = $2::date
+              AND volume_da = volume_a AND volume_da = ANY($3::int[])`,
+          [id, require("../services/usciteManga").oggiInItalia(), tolti]
         );
       }
     }
@@ -527,6 +539,18 @@ router.post("/", richiediBiblioteca, async (req, res) => {
         `INSERT INTO "Manga" (${colonne.join(", ")}) VALUES (${segnaposto}) RETURNING *`,
         valori
       ));
+
+      // I volumi con cui la serie nasce sono entrati in casa oggi, e «Il
+      // vostro mese» li deve contare. Chi sta solo catalogando volumi che
+      // aveva da prima manda `senzaAcquisto: true`.
+      if (req.body.senzaAcquisto !== true) {
+        await scriviAcquisti(
+          cliente,
+          rows[0].ID,
+          rows[0].NumeriPosseduti,
+          Number(rows[0].PrezzoCopertina) || Number(rows[0].Costo) || 0
+        );
+      }
 
       await cliente.query("COMMIT");
     } catch (errore) {

@@ -4,6 +4,7 @@ const pool = require("../db");
 const { richiediBiblioteca } = require("../services/biblioteca");
 const { prossimoIdManga } = require("../services/idManga");
 const { oggiInItalia } = require("../services/usciteManga");
+const { scriviAcquisti } = require("../services/acquisti");
  
 // POST /api/wishlist-actions/purchase/:id
 // Spostare un desiderio in collezione è a tutti gli effetti scrivere
@@ -30,6 +31,11 @@ router.post("/purchase/:id", richiediBiblioteca, async (req, res) => {
     };
 
     const edizione = typeof req.body?.edizione === "string" ? req.body.edizione.trim() : "";
+
+    // Il prezzo di un volume, se chi l'ha comprato lo scrive. Diventa il
+    // «Costo» della serie e il prezzo degli acquisti registrati qui sotto.
+    const prezzoVolume = Number(req.body?.prezzoVolume);
+    const costo = Number.isFinite(prezzoVolume) && prezzoVolume > 0 && prezzoVolume < 1000 ? Math.round(prezzoVolume * 100) / 100 : 0;
 
     await client.query("BEGIN");
 
@@ -121,7 +127,7 @@ router.post("/purchase/:id", richiediBiblioteca, async (req, res) => {
         item.generi || "",
         intero(req.body?.volumiTotali, item.volumitotali ? Number(item.volumitotali) : 0),
         intero(req.body?.volumiPosseduti, 0),
-        0,
+        costo,
         // NULL e non "": una stringa vuota non è «mancante» per il resto del
         // codice. `"Editore" IS NULL` (il filtro delle schede incomplete) non la
         // vede, e `COALESCE("Editore", $x)` (l'arricchimento automatico) non la
@@ -136,6 +142,10 @@ router.post("/purchase/:id", richiediBiblioteca, async (req, res) => {
         oggiInItalia()
       ]
     );
+
+    // I volumi presi sono acquisti di oggi: senza questa riga il desiderio
+    // entrava in collezione ma non in «Il vostro mese».
+    await scriviAcquisti(client, insertResult.rows[0].ID, insertResult.rows[0].NumeriPosseduti, costo);
 
     // ✅ elimina wishlist item
     await client.query(
