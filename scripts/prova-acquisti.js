@@ -61,7 +61,7 @@ const sqlDi = (nome) => fs.readFileSync(path.join(__dirname, "..", "sql", nome),
           "StatoSerie" text, "Edizione" text, "AnimeClickID" int);
         CREATE TABLE acquisti (
           id bigserial PRIMARY KEY, manga_id int REFERENCES "Manga"("ID") ON DELETE CASCADE,
-          volume_da int, volume_a int, prezzo numeric, data_acquisto date, condizione text);
+          volume_da int, volume_a int, prezzo numeric, data_acquisto date, condizione text, creato_il timestamptz DEFAULT now());
         CREATE TABLE utenti (id bigint PRIMARY KEY, stato text NOT NULL);
         INSERT INTO "Manga" ("ID", "Titolo", "VolumiPosseduti", "PrezzoCopertina") VALUES (1, 'Berserk', 5, 7.5);
         INSERT INTO utenti VALUES (2, 'attivo');`);
@@ -102,6 +102,35 @@ const sqlDi = (nome) => fs.readFileSync(path.join(__dirname, "..", "sql", nome),
 
       await acq.annullaAcquisti(pool, [vecchia.rows[0].id]);
       await dice("una riga di prima della 027 (colonna vuota) toglie tutto l'intervallo, come sempre", [1, 2, 3]);
+
+      console.log("\nNiente doppioni dalle liste");
+
+      {
+        const quanti = async () => Number((await pool.query("SELECT COUNT(*) AS n FROM acquisti WHERE manga_id = 1")).rows[0].n);
+        const prima = await quanti();
+
+        // Il 3 c'è già (si è a 1-3): dalla lista non si ricompra.
+        let d = await acq.registraAcquisto(pool, { mangaId: 1, volumi: [3], senzaDoppioni: true });
+
+        prova("un volume già in casa, da una lista: non scrive niente", [prima, [], [3]], [await quanti(), d.acquisti, d.giaPresenti]);
+
+        d = await acq.registraAcquisto(pool, { mangaId: 1, volumi: [3, 4], senzaDoppioni: true });
+        await dice("tre già presente e quattro nuovo: entra solo il 4", [1, 2, 3, 4]);
+        prova("e l'acquisto è uno solo, del 4", [prima + 1, [4]], [await quanti(), d.volumi]);
+
+        // Lo stesso tocco due volte (due richieste insieme): un acquisto solo.
+        const [x, y] = await Promise.all([acq.registraAcquisto(pool, { mangaId: 1, volumi: [9] }), acq.registraAcquisto(pool, { mangaId: 1, volumi: [9] })]);
+
+        prova("due richieste uguali insieme: un acquisto solo, lo stesso id", [prima + 2, true], [await quanti(), x.acquisti[0] === y.acquisti[0]]);
+
+        // Senza il flag (Cerca, scanner) un doppione voluto, a distanza di tempo, si scrive.
+        await pool.query("UPDATE acquisti SET creato_il = now() - interval '5 minutes' WHERE manga_id = 1");
+        await acq.registraAcquisto(pool, { mangaId: 1, volumi: [9] });
+        prova("un doppione voluto (senza il flag, dopo un po') si scrive", prima + 3, await quanti());
+
+        await pool.query("DELETE FROM acquisti WHERE manga_id = 1 AND volume_da >= 4");
+        await pool.query(`UPDATE "Manga" SET "NumeriPosseduti" = '{1,2,3}' WHERE "ID" = 1`);
+      }
 
       console.log("\nIl prossimo ID di una serie");
       {

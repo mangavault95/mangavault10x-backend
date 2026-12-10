@@ -145,7 +145,7 @@ async function scriviAcquisti(cliente, mangaId, numeri, unitario = 0, giorno = o
  * una serie sparsa è il primo buco, non quello dopo il più alto.
  * `prezzo` è il totale; `null` usa la stima della scheda.
  */
-async function registraAcquisto(pool, { mangaId, volumi = null, prezzo = null, data = null }) {
+async function registraAcquisto(pool, { mangaId, volumi = null, prezzo = null, data = null, senzaDoppioni = false }) {
   const cliente = await pool.connect();
 
   try {
@@ -162,10 +162,33 @@ async function registraAcquisto(pool, { mangaId, volumi = null, prezzo = null, d
     const serie = rows[0];
     const posseduti = (serie.NumeriPosseduti || []).map(Number);
 
-    const numeri = (volumi && volumi.length ? volumi : [primoMancante(posseduti)]).map(Number);
+    const richiesti = (volumi && volumi.length ? volumi : [primoMancante(posseduti)]).map(Number);
 
-    if (numeri.some((n) => !Number.isInteger(n) || n < 1)) throw new AcquistoNonValido("Volumi non validi");
-    if (numeri.length > MASSIMO_VOLUMI) throw new AcquistoNonValido("Troppi volumi in un acquisto solo");
+    if (richiesti.some((n) => !Number.isInteger(n) || n < 1)) throw new AcquistoNonValido("Volumi non validi");
+    if (richiesti.length > MASSIMO_VOLUMI) throw new AcquistoNonValido("Troppi volumi in un acquisto solo");
+
+    // Dalle liste («Da comprare», «Uscite», la scheda) un volume già in casa
+    // non si compra una seconda volta: la lista può essere rimasta indietro
+    // (una pagina ricordata, un secondo telefono, due tocchi) e il doppione
+    // finiva negli acquisti, e nel conto del mese, senza che nessuno lo volesse.
+    // Cerca e scanner, dove un doppione può essere voluto, non lo chiedono:
+    // lì il sito avvisa e lascia decidere.
+    const giaPresenti = senzaDoppioni ? [...new Set(richiesti)].filter((n) => posseduti.includes(n)) : [];
+    const numeri = senzaDoppioni ? richiesti.filter((n) => !posseduti.includes(n)) : richiesti;
+
+    if (senzaDoppioni && numeri.length === 0) {
+      await cliente.query("ROLLBACK");
+
+      return {
+        serie: { id: Number(serie.ID), titolo: serie.Titolo, posseduti: posseduti.length, numeri: posseduti },
+        acquisti: [],
+        volumi: [],
+        giaPresenti,
+        totale: 0,
+        stimato: false,
+        mancano: null
+      };
+    }
 
     const unitario = Number(serie.PrezzoCopertina) || Number(serie.Costo) || 0;
     const totale = prezzo == null ? unitario * new Set(numeri).size : Number(prezzo);
@@ -175,9 +198,27 @@ async function registraAcquisto(pool, { mangaId, volumi = null, prezzo = null, d
     const giorno = /^\d{4}-\d{2}-\d{2}$/.test(String(data || "")) ? data : oggiInItalia();
     const gruppi = ripartisci(totale, blocchi(numeri));
     const scritti = [];
+    let ripetuto = false;
     const avevo = new Set(posseduti);
 
     for (const g of gruppi) {
+      // Lo stesso acquisto scritto da pochi secondi è lo stesso tocco arrivato
+      // due volte (doppio tocco, richiesta ripetuta dopo un timeout di Render):
+      // si restituisce quello, senza scriverne un secondo.
+      const { rows: appena } = await cliente.query(
+        `SELECT id, volume_da, volume_a, prezzo, data_acquisto FROM acquisti
+          WHERE manga_id = $1 AND volume_da = $2 AND volume_a = $3 AND data_acquisto = $4::date
+            AND creato_il > NOW() - INTERVAL '90 seconds'
+          ORDER BY id DESC LIMIT 1`,
+        [mangaId, g.da, g.a, giorno]
+      );
+
+      if (appena.length) {
+        scritti.push(appena[0]);
+        ripetuto = true;
+        continue;
+      }
+
       const { rows: riga } = await cliente.query(
         `INSERT INTO acquisti (manga_id, volume_da, volume_a, prezzo, data_acquisto, condizione, gia_posseduti)
          VALUES ($1, $2, $3, $4, $5, 'nuovo', $6::int[])
@@ -214,6 +255,8 @@ async function registraAcquisto(pool, { mangaId, volumi = null, prezzo = null, d
       },
       acquisti: scritti.map((r) => Number(r.id)),
       volumi: [...new Set(numeri)].sort((a, b) => a - b),
+      giaPresenti,
+      ripetuto,
       totale,
       stimato: prezzo == null,
       mancano: buchi.length ? { da: buchi[0], a: buchi[buchi.length - 1], quanti: buchi.length } : null
