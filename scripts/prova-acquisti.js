@@ -263,7 +263,9 @@ const sqlDi = (nome) => fs.readFileSync(path.join(__dirname, "..", "sql", nome),
 
           prova("una serie nuova senza volumi non scrive acquisti", [], await acquistiDi(await idDi("Serie dal sito")));
 
-          await chiama("/api/manga", { titolo: "Nuova con tre", volumiposseduti: 3, costo: 6.5 });
+          const conTre = await (await chiama("/api/manga", { titolo: "Nuova con tre", volumiposseduti: 3, costo: 6.5 })).json();
+
+          prova("la risposta dice quali volumi sono entrati nel mese", [1, 2, 3], conTre.acquistiRegistrati);
           prova(
             "una serie nuova con 3 volumi: un acquisto 1-3 di oggi, al suo prezzo",
             [{ da: 1, a: 3, p: 19.5, d: oggi }],

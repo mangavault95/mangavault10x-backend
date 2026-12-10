@@ -529,6 +529,7 @@ router.post("/", richiediBiblioteca, async (req, res) => {
     // chi sta scegliendo un identificativo — vedi `prossimoIdManga`.
     const cliente = await pool.connect();
     let rows;
+    let acquistiRegistrati = [];
 
     try {
       await cliente.query("BEGIN");
@@ -544,7 +545,7 @@ router.post("/", richiediBiblioteca, async (req, res) => {
       // vostro mese» li deve contare. Chi sta solo catalogando volumi che
       // aveva da prima manda `senzaAcquisto: true`.
       if (req.body.senzaAcquisto !== true) {
-        await scriviAcquisti(
+        acquistiRegistrati = await scriviAcquisti(
           cliente,
           rows[0].ID,
           rows[0].NumeriPosseduti,
@@ -560,7 +561,9 @@ router.post("/", richiediBiblioteca, async (req, res) => {
       cliente.release();
     }
 
-    return res.status(201).json({ success: true, creato: rows[0] });
+    // `acquistiRegistrati`: i numeri entrati in «Il vostro mese». Il sito lo
+    // mostra, e se manca sa che parla con un server non aggiornato.
+    return res.status(201).json({ success: true, creato: rows[0], acquistiRegistrati });
   } catch (err) {
     console.error("❌ CREA MANGA ERROR:", err);
     return res.status(500).json({ error: "Errore server" });
