@@ -109,6 +109,36 @@ function primoMancante(posseduti) {
 }
 
 /**
+ * Scrive in `acquisti` i volumi entrati in casa da un'altra strada: una serie
+ * nuova creata dal sito coi volumi già posseduti, un desiderio spostato in
+ * collezione, il contatore «Posseduti» di Gestione. Prima queste strade
+ * aggiornavano la collezione e basta, e «Il vostro mese» — che conta gli
+ * acquisti — non vedeva quei volumi: c'erano solo quelli segnati da «Da
+ * comprare» e dal bot.
+ *
+ * `cliente` è una connessione già dentro una transazione. `unitario` è il
+ * prezzo di un volume (0 se non si sa); il totale si divide fra i blocchi
+ * contigui come fa `registraAcquisto`. Restituisce i numeri scritti.
+ */
+async function scriviAcquisti(cliente, mangaId, numeri, unitario = 0, giorno = oggiInItalia()) {
+  const nuovi = [...new Set((numeri || []).map(Number))].filter((n) => Number.isInteger(n) && n > 0);
+
+  if (!nuovi.length) return [];
+
+  const prezzo = Number(unitario) > 0 ? Number(unitario) : 0;
+
+  for (const g of ripartisci(prezzo * nuovi.length, blocchi(nuovi))) {
+    await cliente.query(
+      `INSERT INTO acquisti (manga_id, volume_da, volume_a, prezzo, data_acquisto, condizione)
+       VALUES ($1, $2, $3, $4, $5, 'nuovo')`,
+      [mangaId, g.da, g.a, g.prezzo, giorno]
+    );
+  }
+
+  return nuovi.sort((a, b) => a - b);
+}
+
+/**
  * Registra uno o più volumi di una serie.
  *
  * `volumi` vuoto vuol dire «il prossimo», cioè il primo che manca: per
@@ -235,6 +265,7 @@ async function annullaAcquisti(pool, ids) {
 module.exports = {
   registraAcquisto,
   annullaAcquisti,
+  scriviAcquisti,
   blocchi,
   ripartisci,
   primoMancante,
