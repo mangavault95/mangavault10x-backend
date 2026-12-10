@@ -87,7 +87,11 @@ app.get("/", (req, res) => {
 });
 
 app.get("/health", (req, res) => {
-  res.json({ ok: true });
+  // `versione`: il commit che sta girando (Render lo mette in RENDER_GIT_COMMIT).
+  // Serve a sapere se l'ultima modifica è già pubblicata, senza aprire la dashboard.
+  const commit = process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || null;
+
+  res.json({ ok: true, versione: commit ? commit.slice(0, 7) : null });
 });
 
 // --------------------------------------------------
