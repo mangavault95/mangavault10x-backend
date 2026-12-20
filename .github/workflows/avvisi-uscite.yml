@@ -38,21 +38,59 @@ jobs:
   avvisi:
     runs-on: ubuntu-latest
     steps:
+      # Render (piano gratuito) spegne il server dopo un po' senza
+      # richieste: il primo giro dopo lo stop prende un timeout o un 503
+      # mentre il servizio riparte (visti il 18 e il 20/12). Una chiamata
+      # leggera che aspetta l'avvio evita di sprecare il giro vero.
+      - name: Sveglia il server
+        run: |
+          curl -sS -o /dev/null --max-time 90 --retry 3 --retry-delay 10 \
+            --retry-all-errors "https://mangavault10x-api.onrender.com/" || true
+
+      # Un solo tentativo non basta: 429, 502, 503, 504 e timeout sono
+      # transitori e il giro dopo è fra mezz'ora. Si ritenta solo in quei
+      # casi; un 403 o un 500 sono errori veri e falliscono subito.
+      # Rifare la POST è sicuro: la tabella `avvisi_uscite` impedisce di
+      # annunciare due volte la stessa puntata.
       - name: Chiama il backend
         run: |
-          risposta=$(curl -sS -w "\n%{http_code}" -X POST \
-            --max-time 120 \
-            -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
-            -H "Content-Type: application/json" \
-            -d '{"tipo": "uscita", "prova": ${{ inputs.prova || false }}}' \
-            "https://mangavault10x-api.onrender.com/api/anime/uscite/avvisa")
+          tentativi=3
+          attesa=20
 
-          corpo=$(echo "$risposta" | head -n -1)
-          codice=$(echo "$risposta" | tail -n 1)
+          for n in $(seq 1 $tentativi); do
+            risposta=$(curl -sS -w "\n%{http_code}" -X POST \
+              --max-time 120 \
+              -H "X-Cron-Secret: ${{ secrets.CRON_SECRET }}" \
+              -H "Content-Type: application/json" \
+              -d '{"tipo": "uscita", "prova": ${{ inputs.prova || false }}}' \
+              "https://mangavault10x-api.onrender.com/api/anime/uscite/avvisa") && esito=0 || esito=$?
 
-          echo "$corpo"
+            # Se curl è fallito (timeout, connessione) non c'è un codice HTTP.
+            if [ "$esito" -ne 0 ]; then
+              corpo=""
+              codice="curl-$esito"
+            else
+              corpo=$(echo "$risposta" | head -n -1)
+              codice=$(echo "$risposta" | tail -n 1)
+            fi
 
-          if [ "$codice" != "200" ]; then
-            echo "HTTP $codice"
-            exit 1
-          fi
+            echo "$corpo"
+
+            if [ "$codice" = "200" ]; then
+              exit 0
+            fi
+
+            echo "Tentativo $n/$tentativi: HTTP $codice"
+
+            case "$codice" in
+              429|502|503|504|curl-*) ;;
+              *) exit 1 ;;
+            esac
+
+            if [ "$n" -lt "$tentativi" ]; then
+              sleep $attesa
+              attesa=$((attesa * 2))
+            fi
+          done
+
+          exit 1
